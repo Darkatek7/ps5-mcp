@@ -8,3 +8,6 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+
+# Compatibility copy for MCP server processes started before the package move (81c7ba0)
+server/jxr2png.ps1
