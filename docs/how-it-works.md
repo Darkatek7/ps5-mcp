@@ -175,7 +175,8 @@ same ioctls:
 - `desc` (0xA8 bytes): device class at 0, user id at 0x1C, subtype at 0x20. Class and subtype come from two
   tables indexed by the public device type 1..12: type 1 is class 3, subtype 1.
 - `state` (0xA8 bytes): buttons at 0xC (ScePadButton bits), sticks lx ly rx ry at 0x10, L2/R2 at 0x14,
-  a 1 at 0x17, touch count at 0x1C, motion data from 0x78.
+  a 1 at 0x17, touch count at 0x1C, two touch points at 0x20 and 0x28 (id at +0, x and y as u16 at +4 and +6),
+  motion data from 0x78.
 
 RemoteEye's `STATE` command fills buttons, sticks and triggers; `BLOCK` (v4) takes a whole state block in hex,
 so fields like the touch points can be tried from the PC without another build. A state stays in effect until

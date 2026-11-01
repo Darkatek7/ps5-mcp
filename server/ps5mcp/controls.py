@@ -70,8 +70,8 @@ def touch_block(points: list[tuple[float, float]], bits: int = 0) -> bytes:
         at = TOUCH_POINTS_AT[i]
         px = round(max(0.0, min(1.0, x)) * (TOUCHPAD_SIZE[0] - 1))
         py = round(max(0.0, min(1.0, y)) * (TOUCHPAD_SIZE[1] - 1))
-        block[at:at + 4] = px.to_bytes(2, "little") + py.to_bytes(2, "little")
-        block[at + 4] = i
+        block[at] = i
+        block[at + 4:at + 8] = px.to_bytes(2, "little") + py.to_bytes(2, "little")
     return bytes(block)
 
 

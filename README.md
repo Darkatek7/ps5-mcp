@@ -272,8 +272,8 @@ registration. CI runs them on every push (`.github/workflows/tests.yml`).
 - Input is sent like a real controller sends it: a held button is reported again every 20 ms (`PS5_REPORT_MS`),
   the release three times, and a controller that was just added gets a second before the first input. With one
   report per press, presses were lost while a real DualSense was in use as well.
-- Touch input (`ps5_touch`) is unverified: where the touch points go in the virtual pad's state is assumed
-  from `ScePadTouchData`, not read from the firmware.
+- Touch input (`ps5_touch`) is unverified: where the touch points go in the virtual pad's state was read from
+  libScePad on firmware 13.00, but a game receiving them has not been checked.
 - `ps5_close` ends a title through the system, like *Close App*. Apps that render with the GPU are better
   ended on their own terms: give them a quit file to watch and use `quit_file`. Titles are never killed.
 - `ps5_launch` starts a title for the user in front; homebrew must be registered first (`ps5_rescan`).

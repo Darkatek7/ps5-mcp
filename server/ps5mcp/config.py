@@ -124,12 +124,12 @@ BUTTONS = {
     "ps": 0x10000, "touchpad": 0x100000,
 }
 
-# The virtual pad's state block (docs/how-it-works.md). Touch points are not verified on a console: the count
-# offset was read from libScePad, the point layout after it is assumed to follow ScePadTouchData
-# ({u8 count; u8[7]; {u16 x; u16 y; u8 id; u8[3]} x2}). Coordinates are in touchpad pixels.
+# The virtual pad's state block (docs/how-it-works.md). Touch points were read from libScePad on firmware 13.00
+# and not yet verified on a console: {u8 id; u8[3]; u16 x; u16 y} x2, unlike ScePadTouchData where the id comes
+# last. Coordinates are in touchpad pixels.
 STATE_SIZE = 0xA8
 TOUCH_COUNT_AT = 0x1C
-TOUCH_POINTS_AT = (0x24, 0x2C)
+TOUCH_POINTS_AT = (0x20, 0x28)
 TOUCHPAD_SIZE = (1920, 1080)
 # RemoteEye builds that understand BLOCK (a whole state block, which touch input needs) and PS/KILL.
 BLOCK_TAG = 4

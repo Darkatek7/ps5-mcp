@@ -372,8 +372,19 @@ class Input(unittest.TestCase):
         self.assertEqual(len(block), config.STATE_SIZE)
         self.assertEqual(int.from_bytes(block[0xC:0x10], "little"), 0x100000)
         self.assertEqual(block[config.TOUCH_COUNT_AT], 1)
-        at = config.TOUCH_POINTS_AT[0]
-        self.assertEqual(int.from_bytes(block[at:at + 2], "little"), config.TOUCHPAD_SIZE[0] - 1)
+        self.assertEqual(int.from_bytes(block[0x24:0x26], "little"), config.TOUCHPAD_SIZE[0] - 1)
+        self.assertEqual(int.from_bytes(block[0x26:0x28], "little"), 0)
+
+    def test_touch_block_two_fingers(self):
+        block = controls.touch_block([(0.0, 1.0), (1.0, 0.0)])
+        self.assertEqual(block[config.TOUCH_COUNT_AT], 2)
+        self.assertEqual(block[0x20], 0)
+        self.assertEqual(int.from_bytes(block[0x24:0x26], "little"), 0)
+        self.assertEqual(int.from_bytes(block[0x26:0x28], "little"), config.TOUCHPAD_SIZE[1] - 1)
+        self.assertEqual(block[0x28], 1)   # the second finger's id, not part of the first finger
+        self.assertEqual(int.from_bytes(block[0x2C:0x2E], "little"), config.TOUCHPAD_SIZE[0] - 1)
+        self.assertEqual(int.from_bytes(block[0x2E:0x30], "little"), 0)
+        self.assertEqual(block[0x30], 0)   # where the id wrongly went before
 
     def test_touch_needs_v4(self):
         eye_server.tag = 3
