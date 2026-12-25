@@ -52,9 +52,11 @@ Claude ── MCP (stdio) ── server.py ──┬── TCP ── RemoteEye 
 | `ps5_close(title_id, quit_file, timeout_s)` | Close a title the way the system's *Close App* does; or, with `quit_file`, write the file an app of your own watches and wait until it has ended itself |
 | `ps5_open_url(url)` | Open the console's web browser at a URL (as a card over the running app) |
 | `ps5_rest()` | Put the console in rest mode; the payloads keep running |
-| `ps5_power_off(confirm)` | Turn the console off; **ends the jailbreak**, and `ps5_wake` cannot turn it on again. Only with `confirm=true` |
-| `ps5_wake(timeout_s)` | Wake it from rest mode over the network; needs a Remote Play registration (see [Rest mode and waking](#rest-mode-and-waking)) |
-| `ps5_pair(pin)` | Register this PC as a Remote Play device once, with the PIN from *Link Device*; saves the key for `ps5_wake` |
+| `ps5_power_off(confirm)` | Turn the console off, ending the jailbreak. Requires `confirm=true` |
+| `ps5_boot(timeout_s)` | Start the PS5 when it is not running, waiting for the jailbreak loader. Uses Remote Play from rest mode or the full Home Assistant chain (wake + Y2JB) when fully off |
+| `ps5_wake(timeout_s)` | Old name for `ps5_boot`, kept so existing callers still work |
+| `ps5_boot_normal(timeout_s)` | Start a fully powered-off PS5 **without** the jailbreak: Home Assistant only powers it on over Bluetooth, the Store/Y2JB step is not run |
+| `ps5_pair(pin)` | Register this PC as a Remote Play device once, with the PIN from *Link Device*; saves the key for `ps5_boot` |
 | `ps5_rescan()` | Ask ShadowMountPlus to register newly uploaded homebrew (`/data/homebrew/<title id>`) |
 | `ps5_processes(contains)` | The console's process list (pid, state, name, wait channel); needs RemoteEye v6 |
 | `ps5_kill_payload(pid)` | End a hanging payload (`payload.elf` only, never a title or system process); needs RemoteEye v6 |
@@ -149,7 +151,7 @@ The server finds the console on the local network by itself; with several consol
 | `PS5_SMP_PORT` | `10101` | ShadowMountPlus API port |
 | `PS5_DELETE_SHOTS` | off | Delete each screenshot after fetching it (see below) |
 | `PS5_SAVE_DIR` | — | Keep the original full-resolution file of every screenshot in this folder |
-| `PS5_REGIST_KEY` | the one `ps5_pair` saved | RegistKey of a Remote Play registration, for `ps5_wake` |
+| `PS5_REGIST_KEY` | the one `ps5_pair` saved | RegistKey of a Remote Play registration, for `ps5_boot` |
 | `PS5_REGIST_FILE` | `~/.ps5-mcp/regist.json` | Where `ps5_pair` saves the registration |
 | `PS5_ELFLDR_PORT` / `PS5_KLOG_PORT` / `PS5_REMOTEEYE_PORTS` | `9021` / `3232` / `3321-3340` | Other ports |
 | `PS5_DDP_PORT` | `9302` | Remote Play discovery port (power state, waking) |
@@ -180,7 +182,7 @@ RemoteEye or titlectl). The payloads keep running and answer again once it wakes
 stays. `ps5_power_off(confirm=true)` turns the console off (`sceSystemStateMgrTurnOff`); that ends the jailbreak,
 and only the power button or a controller turns it on again, so the tool refuses without `confirm=true`.
 
-`ps5_wake` sends Remote Play's wake message, which the console only accepts with the key of a Remote Play
+`ps5_boot` sends Remote Play's wake message, which the console only accepts with the key of a Remote Play
 registration of this PC. Register once with `ps5_pair`: open *Settings → System → Remote Play → Link Device*
 on the console and pass the 8-digit PIN it shows. The server reads the user's account id (signed in to PSN or
 activated offline) from the registry, registers, and saves the key to `PS5_REGIST_FILE`; a key from
@@ -195,9 +197,21 @@ Sony's update hosts with a DNS filter (e.g. [nanoDNS](https://github.com/drakmor
 set to 127.0.0.1) and switch off automatic update downloads. Without those settings, wake the console with a
 controller or the TV (HDMI-CEC).
 
-> Tested on 13.00: `ps5_pair` with a *Link Device* PIN, then `ps5_rest` and `ps5_wake` four times (twice through
+For a fully powered-off console, set `PS5_HA_SSH_HOST` to the SSH alias of a Home Assistant Pi
+with the PS5 Control add-on and Bluetooth wake action configured for the same `PS5_IP`.
+`ps5_boot` then triggers the full cold-start chain of the PS5 Control app: Bluetooth power-on, selecting
+the Store/Y2JB tile and waiting for the jailbreak loader. It reports success only once elfldr (port 9021)
+answers; after that, wait 2 minutes (120 seconds) before sending another PS5 command. A repair notice on
+the console may require confirmation with the controller.
+
+`ps5_boot_normal` uses the same relay but only powers the console on (the integration's `wake_only` action), so
+the exploit never starts. It works from fully off only, not from rest mode, where waking would resume the old
+session. No payload runs afterwards, so `ps5_power_off` and the other console tools do not work: turn the
+console off with its own menu or the Home Assistant power-off button, then use `ps5_boot` for the jailbreak.
+
+> Tested on 13.00: `ps5_pair` with a *Link Device* PIN, then `ps5_rest` and `ps5_boot` four times (twice through
 > titlectl, twice through RemoteEye 7); the console was on again 11–13 s after the wake message, with the
-> jailbreak's payloads still running. Once a single wake message got lost, so `ps5_wake` sends it again every 2 s.
+> jailbreak's payloads still running. Once a single wake message got lost, so `ps5_boot` sends it again every 2 s.
 > `ps5_power_off` turned the console off in 6 s, through titlectl and through RemoteEye 7. Two things that did not work there:
 > a registration whose `SRC3` probe came from another port than 9303 (the console still answers `RES3`, but
 > then refuses the registration: `CE-110033-8` on screen, HTTP 403), and a PIN generated by a payload

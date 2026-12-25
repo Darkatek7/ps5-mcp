@@ -250,7 +250,7 @@ connections right after the console went to rest. Later it sometimes answers not
 Internet* on; with that and *Enable Turning On PS5 from Network* it still takes the wake message (on 13.00: on
 again 11–13 s after it).
 
-`ps5_wake` sends `WAKEUP * HTTP/1.1` with `user-credential:` set to the registration's RegistKey (hex-decoded
+`ps5_boot` sends `WAKEUP * HTTP/1.1` with `user-credential:` set to the registration's RegistKey (hex-decoded
 twice, read as one big-endian number, as pyremoteplay does), then waits for 200 and for elfldr to accept a
 connection. It sends the message again every 2 s until then: once, after 30 s of rest, a single message did
 nothing, while sent repeatedly it woke the console in 13 s. The messages leave from UDP port 9303 when it is

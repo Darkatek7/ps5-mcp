@@ -31,10 +31,10 @@ Configuration (environment):
   PS5_SAVE_DIR    keep the original (full resolution) file of every screenshot in this folder
   PS5_ELFLDR_PORT / PS5_KLOG_PORT / PS5_REMOTEEYE_PORTS  other ports (default 9021 / 3232 / 3321-3340)
   PS5_SMP_PORT    ShadowMountPlus API port (default 10101)
-  PS5_REGIST_KEY  RegistKey of a Remote Play registration of the console, for ps5_wake; default: the one
+  PS5_REGIST_KEY  RegistKey of a Remote Play registration of the console, for ps5_boot; default: the one
                   ps5_pair saved
   PS5_REGIST_FILE where ps5_pair saves it (default ~/.ps5-mcp/regist.json)
-  PS5_DDP_PORT    Remote Play discovery port (default 9302), for ps5_wake and the power state
+  PS5_DDP_PORT    Remote Play discovery port (default 9302), for ps5_boot and the power state
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ from __future__ import annotations
 from contextlib import nullcontext
 import ftplib
 import json
+import math
+import os
 import re
 import socket
 import time
@@ -57,6 +59,7 @@ from . import config, net
 from .config import (BLOCK_TAG, DDP_PORT, DOWNLOAD_DIR, ELFLDR_PORT, INLINE_TEXT_LIMIT, IP, KLOG_PORT, PS_TAG,
                      SMP_PORT)
 from .controls import _press, _stick, _touch, parse_buttons
+from .ha_wake import request_wake
 from .klog import klog
 from .net import entries, send_elf, user_id
 from .power import (RP_SEARCH_PORT, _power_seen, ddp, ddp_search, firmware, power_state, power_text, rp_register,
@@ -350,7 +353,7 @@ def ps5_open_url(url: str) -> str:
 
 @mcp.tool()
 def ps5_pair(pin: str) -> str:
-    """Register this PC as a Remote Play device of the console (once), so ps5_wake can wake it. On the console,
+    """Register this PC as a Remote Play device of the console (once), so ps5_boot can wake it. On the console,
     open Settings > System > Remote Play > Link Device and pass the 8-digit PIN it shows. The user needs an
     account id (signed in to PSN, or activated offline). The key is saved to PS5_REGIST_FILE (default
     ~/.ps5-mcp/regist.json); PS5_REGIST_KEY, when set, is used instead."""
@@ -385,7 +388,7 @@ def ps5_pair(pin: str) -> str:
 @mcp.tool()
 def ps5_rest() -> str:
     """Put the console in rest mode, as its power menu does. The payloads (elfldr, ftpsrv, RemoteEye, ...) keep
-    running and answer again once it wakes. Wake it with ps5_wake (after ps5_pair once), the controller or the
+    running and answer again once it wakes. Wake it with ps5_boot (after ps5_pair once), the controller or the
     TV over HDMI-CEC."""
     power_call("rest", "the console did not go to rest")
     end = time.time() + 20
@@ -399,10 +402,10 @@ def ps5_rest() -> str:
 @mcp.tool()
 def ps5_power_off(confirm: bool = False) -> str:
     """Turn the console off, as its power menu does. This ends the jailbreak: no payload runs until the exploit is
-    started again, and ps5_wake cannot turn it on (it only wakes from rest mode). Pass confirm=true only when the
+    started again. After shutdown, ps5_boot needs a configured Bluetooth wake relay. Pass confirm=true only when the
     user asked to turn the console off; ps5_rest keeps the jailbreak."""
     if not confirm:
-        raise ValueError("turning off ends the jailbreak, and ps5_wake cannot turn the console on again. Call with "
+        raise ValueError("turning off ends the jailbreak, and waking again from off needs a Bluetooth wake relay. Call with "
                          "confirm=true if the user wants that; ps5_rest keeps the jailbreak")
     power_call("off", "the console did not turn off")
     _power_seen[0] = "off"
@@ -428,38 +431,110 @@ def send_wake(message: bytes) -> None:
         s.sendto(message, (IP, DDP_PORT))
 
 
+def _wait_for_loader(start: float, deadline: float) -> str:
+    """Success only once the jailbreak's payload loader (elfldr) accepts connections."""
+    while time.monotonic() < deadline:
+        if net.elfldr_answers():
+            return f"the console is on and the jailbreak loader answers (after {time.monotonic() - start:.0f} s)"
+        time.sleep(1)
+    raise RuntimeError("the console is on, but the jailbreak loader (elfldr, port 9021) did not come up in time; "
+                       "the Store/Y2JB step may have been missed. Check the console screen")
+
+
 @mcp.tool()
-def ps5_wake(timeout_s: float = 60) -> str:
-    """Wake the console from rest mode over the network (Remote Play's wake message), and wait until elfldr
-    answers again. Needs a Remote Play registration (ps5_pair once, or PS5_REGIST_KEY), and in *Settings > System >
-    Power Saving > Features Available in Rest Mode* both Stay Connected to the Internet and Enable Turning On PS5
-    from Network."""
+def ps5_boot(timeout_s: float = 120) -> str:
+    """Start the PS5 when it is not running and wait until the jailbreak loader answers.
+    From rest mode, use the paired Remote Play connection. When fully off, trigger the full
+    Home Assistant cold-start chain (Bluetooth wake plus Store/Y2JB start) if PS5_HA_SSH_HOST
+    is configured; ps5_boot reports success once elfldr (port 9021) answers on the console.
+    Wait 2 minutes (120 seconds) after this call succeeded before sending another PS5 command.
+    A console repair notice after an unclean shutdown may require pressing X on a controller."""
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError('timeout_s must be a positive finite number')
+    start = time.monotonic()
+    deadline = start + timeout_s
+    state = power_state()
+    if state == "on":
+        return "the console is already on"
+
+    relay = os.environ.get('PS5_HA_SSH_HOST')
     key = saved_regist_key()
+    if relay and (state is None or not key):
+        # Full cold start: let Home Assistant power the console on and drive the
+        # Store/Y2JB sequence. HA acknowledges the wake button before returning,
+        # so the loader typically appears while the loop below still polls.
+        request_wake(relay, IP, full=True)
+        while time.monotonic() < deadline:
+            if power_state() == 'on':
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('Home Assistant started the wake chain, but the PS5 did not report on; '
+                               'check the Home Assistant wake status and the console screen')
+        return _wait_for_loader(start, deadline)
+
     if not key:
         raise RuntimeError("waking needs a Remote Play registration of this PC: run ps5_pair once while the "
                            "console is on (or set PS5_REGIST_KEY). Until then, wake it with the controller or "
                            "HDMI-CEC")
     credential = wake_credential(key)
-    if power_state() == "on":
-        return "the console is already on"
     message = ddp("WAKEUP", {"user-credential": credential, "client-type": "vr", "auth-type": "R",
                              "model": "w", "app-type": "r"})
-    start = sent = time.time()
+    sent = time.monotonic()
     send_wake(message)
-    while time.time() < start + timeout_s:
+    while time.monotonic() < deadline:
         state = power_state()
-        if state == "on" and net.elfldr_answers():
-            return f"the console is on (after {time.time() - start:.0f} s)"
+        if state == "on":
+            return _wait_for_loader(start, deadline)
         # One message can get lost while the network part sleeps (seen on 13.00: the first one did nothing,
         # sent again every few seconds it woke in 13 s), so it goes out again until the console is up.
-        if state != "on" and time.time() >= sent + WAKE_RESEND_S:
+        if time.monotonic() >= sent + WAKE_RESEND_S:
             send_wake(message)
-            sent = time.time()
+            sent = time.monotonic()
         time.sleep(1)
     raise RuntimeError(f"the console did not wake within {timeout_s:.0f} s. In rest mode it listens for the wake "
                        "message only with Stay Connected to the Internet and Enable Turning On PS5 from Network "
                        "(Settings > System > Power Saving > Features Available in Rest Mode); is the RegistKey "
                        "from this console?")
+
+
+@mcp.tool()
+def ps5_boot_normal(timeout_s: float = 90) -> str:
+    """Start a fully powered-off PS5 WITHOUT the jailbreak: Home Assistant only powers it on over Bluetooth and
+    never opens the Store/Y2JB tile. Needs PS5_HA_SSH_HOST. Use ps5_boot for a start with the jailbreak.
+    To restart a running console normally, call ps5_power_off first. Afterwards no payload runs, so screenshots,
+    input, files and ps5_power_off do not work; turn the console off with its own menu or Home Assistant's
+    "Ausschalten" button. A console repair notice may require pressing X on a controller."""
+    if not math.isfinite(timeout_s) or timeout_s <= 0:
+        raise ValueError('timeout_s must be a positive finite number')
+    start = time.monotonic()
+    state = power_state()
+    if state == "on":
+        if net.elfldr_answers():
+            return ("the console is already on with the jailbreak loaded; for a normal boot turn it off first "
+                    "(ps5_power_off), then call ps5_boot_normal again")
+        return "the console is already on, and the jailbreak loader does not answer"
+    if state == "rest" or _power_seen[0] == "rest":
+        # Waking resumes the old session with its payloads, which is no fresh boot.
+        raise RuntimeError("the console is in rest mode, and waking it would resume the old session. "
+                           "Turn it off completely first, then call ps5_boot_normal again")
+    relay = os.environ.get('PS5_HA_SSH_HOST')
+    if not relay:
+        raise RuntimeError("a normal boot needs the Home Assistant Bluetooth relay: set PS5_HA_SSH_HOST")
+    request_wake(relay, IP)
+    while time.monotonic() < start + timeout_s:
+        if power_state() == "on":
+            return (f"the console is on (after {time.monotonic() - start:.0f} s), started normally: "
+                    "the Store/Y2JB step was not requested")
+        time.sleep(1)
+    raise RuntimeError("Home Assistant took the wake request, but the PS5 did not report on; check the PS5 Control "
+                       "app's log, the last wake result of the wake button and the console screen")
+
+
+@mcp.tool()
+def ps5_wake(timeout_s: float = 120) -> str:
+    """Old name for ps5_boot. Kept so existing callers of the previous start still work."""
+    return ps5_boot(timeout_s)
 
 
 @mcp.tool()
@@ -765,8 +840,8 @@ def ps5_selftest(screenshot: bool = False) -> str:
     check("title calls", lambda: titlectl("running"))
     check("titles", lambda: f"{len(ps5_titles().splitlines())} listed")
     check("kernel log", kernel_log)
-    check("Remote Play pairing", lambda: "registered, ps5_wake can wake the console" if saved_regist_key()
-          else "none yet (ps5_pair, needed for ps5_wake)")
+    check("Remote Play pairing", lambda: "registered, ps5_boot can wake the console" if saved_regist_key()
+          else "none yet (ps5_pair, needed for ps5_boot)")
     if screenshot:
         check("screenshot", lambda: f"{len(ps5_screenshot(max_width=320).data)} bytes")
     failed = sum(line.startswith("FAIL") for line in results)

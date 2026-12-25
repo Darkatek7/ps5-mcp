@@ -250,7 +250,7 @@ class FakeElfldr(threading.Thread):
                     data = b"".join(iter(lambda: client.recv(65536), b""))
             except OSError:
                 data = b""
-            if not data:  # a port check, as ps5_status and ps5_wake make
+            if not data:  # a port check, as ps5_status and ps5_boot make
                 continue
             at = data.find(config.TITLECTL_MARKER + b"\0") + len(config.TITLECTL_MARKER) + 1
             action, argument = data[at:].split(b"\0")[:2]
@@ -921,7 +921,7 @@ class Power(unittest.TestCase):
         saved = json.loads(config.REGIST_FILE.read_text())
         self.assertEqual(saved["127.0.0.1"]["PS5-RegistKey"], self.KEY)
         ddp_server.state = "rest"
-        self.assertTrue(srv.ps5_wake(timeout_s=10).startswith("the console is on"))
+        self.assertTrue(srv.ps5_boot(timeout_s=10).startswith("the console is on"))
 
     def test_pair_errors(self):
         with self.assertRaisesRegex(ValueError, "8 digits"):
@@ -967,33 +967,122 @@ class Power(unittest.TestCase):
         config.REGIST_KEY = ""
         ddp_server.state = "rest"
         with self.assertRaisesRegex(RuntimeError, "PS5_REGIST_KEY"):
-            srv.ps5_wake()
+            srv.ps5_boot()
+
+    def test_wake_alias_keeps_old_name(self):
+        config.REGIST_KEY = self.KEY
+        self.assertEqual(srv.ps5_wake(), "the console is already on")
 
     def test_wake(self):
         config.REGIST_KEY = self.KEY
-        self.assertEqual(srv.ps5_wake(), "the console is already on")
+        self.assertEqual(srv.ps5_boot(), "the console is already on")
         ddp_server.state = "rest"
-        self.assertTrue(srv.ps5_wake(timeout_s=10).startswith("the console is on"))
+        self.assertTrue(srv.ps5_boot(timeout_s=10).startswith("the console is on"))
+        self.assertTrue(any(m.startswith("WAKEUP ") for m in ddp_server.received))
+
+    def test_cold_wake_uses_ha_without_remote_play_keys(self):
+        config.REGIST_KEY = ""
+        with patch.dict(os.environ, {"PS5_HA_SSH_HOST": "local-pi"}), \
+             patch.object(srv, "power_state", side_effect=[None, "on"]), \
+             patch.object(srv, "request_wake") as relay, patch.object(srv, "send_wake") as network:
+            self.assertIn("jailbreak loader answers", srv.ps5_boot(timeout_s=10))
+        relay.assert_called_once_with("local-pi", srv.IP, full=True)
+        network.assert_not_called()
+
+    def test_cold_wake_reports_missing_loader(self):
+        config.REGIST_KEY = ""
+        real = net.elfldr_answers
+        net.elfldr_answers = lambda: False
+        self.addCleanup(setattr, net, "elfldr_answers", real)
+        with patch.dict(os.environ, {"PS5_HA_SSH_HOST": "local-pi"}), \
+             patch.object(srv, "power_state", side_effect=[None] + ["on"] * 20), \
+             patch.object(srv, "request_wake"), patch.object(srv, "send_wake") as network:
+            with self.assertRaisesRegex(RuntimeError, "loader"):
+                srv.ps5_boot(timeout_s=3)
+        network.assert_not_called()
+
+    def boot_normal(self, states, loader=False, seen=None, relay="local-pi", timeout_s=10):
+        """Runs ps5_boot_normal and returns (result or error, relay mock); the network wake must stay unused."""
+        env = {"PS5_HA_SSH_HOST": relay} if relay else {}
+        with patch.dict(os.environ, env), patch.object(srv, "_power_seen", [seen]), \
+             patch.object(srv, "power_state", side_effect=states), \
+             patch.object(net, "elfldr_answers", return_value=loader), \
+             patch.object(srv, "request_wake") as wake, patch.object(srv, "send_wake") as network:
+            if not relay:
+                os.environ.pop("PS5_HA_SSH_HOST", None)
+            try:
+                result = srv.ps5_boot_normal(timeout_s=timeout_s)
+            except RuntimeError as e:
+                result = e
+        network.assert_not_called()
+        return result, wake
+
+    def test_normal_boot_only_powers_on(self):
+        result, wake = self.boot_normal([None, None, "on"])
+        self.assertIn("started normally", result)
+        wake.assert_called_once_with("local-pi", srv.IP)
+
+    def test_normal_boot_when_already_on(self):
+        for loader, text in ((True, "turn it off first"), (False, "does not answer")):
+            result, wake = self.boot_normal(["on"], loader=loader)
+            self.assertIn(text, result)
+            wake.assert_not_called()
+
+    def test_normal_boot_refuses_rest_mode_and_missing_relay(self):
+        for states, seen, relay, text in ((["rest"], None, "local-pi", "rest mode"),
+                                          ([None], "rest", "local-pi", "rest mode"),
+                                          ([None], None, None, "PS5_HA_SSH_HOST")):
+            result, wake = self.boot_normal(states, seen=seen, relay=relay)
+            self.assertIsInstance(result, RuntimeError)
+            self.assertIn(text, str(result))
+            wake.assert_not_called()
+
+    def test_normal_boot_reports_missing_console(self):
+        result, _ = self.boot_normal([None] * 5, timeout_s=1.5)
+        self.assertIsInstance(result, RuntimeError)
+        self.assertIn("did not report on", str(result))
+
+    def test_relay_command_decides_about_the_exploit(self):
+        for options, command in (({}, "wake-only"), ({"full": True}, "wake"), ({"check": True}, "wake-only-check")):
+            with patch("subprocess.run") as run:
+                run.return_value.stdout = '{"result": "ok"}'
+                srv.request_wake("local-pi", "192.0.2.1", **options)
+            self.assertIn(f"-d '{json.dumps({'command': command})}'", run.call_args.args[0][-1])
+
+    def test_already_on_wake_does_not_contact_relay_or_need_pairing(self):
+        config.REGIST_KEY = ""
+        with patch.dict(os.environ, {"PS5_HA_SSH_HOST": "local-pi"}), \
+             patch.object(srv, "request_wake") as relay:
+            self.assertEqual(srv.ps5_boot(), "the console is already on")
+        relay.assert_not_called()
+
+    def test_rest_uses_network_when_relay_is_also_configured(self):
+        config.REGIST_KEY = self.KEY
+        ddp_server.state = "rest"
+        with patch.dict(os.environ, {"PS5_HA_SSH_HOST": "local-pi"}), \
+             patch.object(srv, "request_wake") as relay:
+            self.assertTrue(srv.ps5_boot(timeout_s=10).startswith("the console is on"))
+        relay.assert_not_called()
         self.assertTrue(any(m.startswith("WAKEUP ") for m in ddp_server.received))
 
     def test_wake_sends_again(self):
         config.REGIST_KEY = self.KEY
         ddp_server.state = "rest"
         ddp_server.lose = 2
-        self.assertTrue(srv.ps5_wake(timeout_s=20).startswith("the console is on"))
+        self.assertTrue(srv.ps5_boot(timeout_s=20).startswith("the console is on"))
         self.assertGreaterEqual(sum(m.startswith("WAKEUP ") for m in ddp_server.received), 3)
 
     def test_wake_with_wrong_key(self):
         config.REGIST_KEY = b"99999999".hex()
         ddp_server.state = "rest"
         with self.assertRaisesRegex(RuntimeError, "did not wake"):
-            srv.ps5_wake(timeout_s=2)
+            srv.ps5_boot(timeout_s=2)
 
     def test_wake_when_the_network_sleeps(self):
         config.REGIST_KEY = self.KEY
         ddp_server.state = None
         with self.assertRaisesRegex(RuntimeError, "Stay Connected to the Internet"):
-            srv.ps5_wake(timeout_s=2)
+            srv.ps5_boot(timeout_s=2)
 
 
 class FakeReleases(BaseHTTPRequestHandler):
